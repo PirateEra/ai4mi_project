@@ -87,7 +87,8 @@ resize_: Callable = partial(resize, mode="constant", preserve_range=True, anti_a
 
 
 def slice_patient(id_: str, dest_path: Path, source_path: Path, shape: tuple[int, int],
-                  preprocessing: str, test_mode: bool = False) -> tuple[float, float, float]: # Add preprocessing arg
+                  preprocessing: str, slicing_mode: str, num_slices: int,
+                  test_mode: bool = False) -> tuple[float, float, float]:
     id_path: Path = source_path / ("train" if not test_mode else "test") / id_
 
     ct_path: Path = (id_path / f"{id_}.nii.gz") if not test_mode else (source_path / "test" / f"{id_}.nii.gz")
@@ -108,7 +109,19 @@ def slice_patient(id_: str, dest_path: Path, source_path: Path, shape: tuple[int
         gt = np.zeros_like(ct, dtype=np.uint8)
 
     save_as_npy = False
-    if preprocessing == 'multi_window':
+    file_extension = ".png"
+    
+    if slicing_mode == '2.5d':
+        save_as_npy = True
+        file_extension = ".npy"
+        # Pad the volume along the z-axis to handle edge slices
+        offset = num_slices // 2
+        pad_width = ((0, 0), (0, 0), (offset, offset))
+        # Use simple normalization for the base volume before stacking
+        ct_norm = norm_arr(ct) 
+        padded_ct = np.pad(ct_norm, pad_width, mode='constant')
+        processed_ct = padded_ct
+    elif preprocessing == 'multi_window':
         print(f"Applying multi-window preprocessing for {id_}...")
         windows = {'soft_tissue': (50, 400), 'lung': (-600, 1500), 'bone': (400, 1800)}
         windowed_volumes = [ct_windowing(ct, wc, ww) for wc, ww in windows.values()]
@@ -121,7 +134,7 @@ def slice_patient(id_: str, dest_path: Path, source_path: Path, shape: tuple[int
 
     to_slice_gt = gt
 
-    for idz in range(z):
+    for idz in range(z): # z is the original number of slices
         gt_slice = resize_(to_slice_gt[:, :, idz], shape, order=0).astype(np.uint8)
         gt_slice *= 63
 
@@ -133,7 +146,11 @@ def slice_patient(id_: str, dest_path: Path, source_path: Path, shape: tuple[int
         img_filename = f"{id_}_{idz:04d}{file_extension}"
         gt_filename = f"{id_}_{idz:04d}.png"
 
-        img_slice_resized = resize(processed_ct[:, :, idz], shape, anti_aliasing=True, preserve_range=True)
+        if slicing_mode == '2.5d':
+            stacked_slices = np.stack([processed_ct[:, :, idz + i] for i in range(num_slices)], axis=-1)
+            img_slice_resized = resize(stacked_slices, (*shape, num_slices), anti_aliasing=True, preserve_range=True)
+        else:
+            img_slice_resized = resize(processed_ct[:, :, idz], shape, anti_aliasing=True, preserve_range=True)
 
         if save_as_npy:
             np.save(img_dest / img_filename, img_slice_resized.astype(np.uint8))
@@ -190,11 +207,14 @@ def main(args: argparse.Namespace):
         print(f"Slicing {len(split_ids)} pairs to {dest_mode}")
 
         pfun: Callable = partial(slice_patient,
-                                 dest_path=dest_mode,
-                                 source_path=src_path,
-                                 shape=tuple(args.shape),
-                                 test_mode=mode == 'test',
-                                 preprocessing = args.preprocessing)
+                         dest_path=dest_mode,
+                         source_path=src_path,
+                         shape=tuple(args.shape),
+                         test_mode=mode == 'test',
+                         preprocessing=args.preprocessing,
+                         slicing_mode=args.slicing_mode,
+                         num_slices=args.num_slices)
+        
         resolutions: list[tuple[float, float, float]]
         iterator = tqdm_(split_ids)
         match args.process:
@@ -225,6 +245,8 @@ def get_args() -> argparse.Namespace:
     parser.add_argument('--process', '-p', type=int, default=1,
                         help="The number of cores to use for processing")
     parser.add_argument('--preprocessing', type=str, default='norm', choices=['norm', 'multi_window'])
+    parser.add_argument('--slicing_mode', type=str, default='2d', choices=['2d', '2.5d'])
+    parser.add_argument('--num_slices', type=int, default=3, help="Number of slices to stack for 2.5D mode.")
 
     args = parser.parse_args()
     random.seed(args.seed)

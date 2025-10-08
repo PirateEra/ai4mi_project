@@ -41,7 +41,7 @@ from functools import partial
 
 from dataset import SliceDataset
 from ShallowNet import shallowCNN
-from ENet import ENet
+from ENet import ENet, ENet2_5D
 from utils import (Dcm,
                    class2one_hot,
                    probs2one_hot,
@@ -59,8 +59,24 @@ datasets_params: dict[str, dict[str, Any]] = {}
 datasets_params["TOY2"] = {'K': 2, 'net': shallowCNN, 'B': 2, 'kernels': 8, 'factor': 2}
 datasets_params["SEGTHOR"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
 datasets_params["SEGTHOR_CLEAN"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
-datasets_params["SEGTHOR_MULTIWINDOW"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2, 'in_channels': 3, 'data_format': 'npy'}
 
+datasets_params["SEGTHOR_MULTIWINDOW"] = {'K': 5, 
+                                          'net': ENet, 
+                                          'B': 8, 
+                                          'kernels': 8, 
+                                          'factor': 2, 
+                                          'in_channels': 3, 
+                                          'data_format': 'npy'}
+
+datasets_params["SEGTHOR_2.5D"] = {
+    'K': 5, 
+    'net': ENet2_5D,
+    'B': 8, 
+    'kernels': 16,
+    'factor': 2, 
+    'in_channels': 3,
+    'data_format': 'npy'
+}
 
 def img_transform(img):
     if img.mode != 'RGB':
@@ -120,7 +136,9 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
     train_loader = DataLoader(train_set,
                               batch_size=B,
                               num_workers=5,
-                              shuffle=True)
+                              shuffle=True,
+                              pin_memory=True,
+                              persistent_workers=True)
 
     val_set = SliceDataset('val',
                            root_dir,
@@ -131,7 +149,9 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
     val_loader = DataLoader(val_set,
                             batch_size=B,
                             num_workers=5,
-                            shuffle=False)
+                            shuffle=False,
+                            pin_memory=True,
+                            persistent_workers=True)
 
     args.dest.mkdir(parents=True, exist_ok=True)
 

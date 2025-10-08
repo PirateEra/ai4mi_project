@@ -252,3 +252,38 @@ class ENet(nn.Module):
 
         def init_weights(self, *args, **kwargs):
                 self.apply(random_weights_init)
+
+
+class ENet2_5D(ENet):
+    def __init__(self, in_dim: int, out_dim: int, **kwargs):
+        K: int = kwargs.get("kernels", 16)
+        
+        super().__init__(in_dim=K, out_dim=out_dim, **kwargs)
+        
+        self.fusion_conv = nn.Sequential(
+            nn.Conv3d(1, K, kernel_size=(in_dim, 3, 3), stride=1, padding=(0, 1, 1)),
+            nn.BatchNorm3d(K),
+            nn.PReLU()
+        )
+        
+        self.final = nn.Conv2d(K, out_dim, kernel_size=1)
+        
+        print(f"> Initialized ENet2.5D ({in_dim=}->{out_dim=})")
+    
+    def forward(self, input):
+        x = input.unsqueeze(1)
+        fused_features_3d = self.fusion_conv(x)
+        fused_features_2d = fused_features_3d.squeeze(2)
+        
+        
+        bn1_0, indices_1 = self.bottleneck1_0(fused_features_2d)
+        bn1_out = self.bottleneck1_1(bn1_0)
+        bn2_0, indices_2 = self.bottleneck2_0(bn1_out)
+        bn2_out = self.bottleneck2_1(bn2_0)
+
+        bn3_out = self.bottleneck3(bn2_out)
+
+        bn4_out = self.bottleneck4((bn3_out, indices_2, bn1_out))
+        bn5_out = self.bottleneck5((bn4_out, indices_1, fused_features_2d))
+        
+        return self.final(bn5_out)

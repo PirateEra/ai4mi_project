@@ -51,6 +51,7 @@ from utils import (Dcm,
                    save_images)
 
 from losses import (CrossEntropy)
+import random
 
 datasets_params: dict[str, dict[str, Any]] = {}
 # K for the number of classes
@@ -58,13 +59,16 @@ datasets_params: dict[str, dict[str, Any]] = {}
 datasets_params["TOY2"] = {'K': 2, 'net': shallowCNN, 'B': 2, 'kernels': 8, 'factor': 2}
 datasets_params["SEGTHOR"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
 datasets_params["SEGTHOR_CLEAN"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
+datasets_params["SEGTHOR_MULTIWINDOW"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2, 'in_channels': 3, 'data_format': 'npy'}
+
 
 def img_transform(img):
-        img = img.convert('L')
-        img = np.array(img)[np.newaxis, ...]
-        img = img / 255  # max <= 1
-        img = torch.tensor(img, dtype=torch.float32)
-        return img
+    if img.mode != 'RGB':
+        img = img.convert('RGB') 
+    img = np.array(img).transpose((2, 0, 1))
+    img = img / 255
+    img = torch.tensor(img, dtype=torch.float32)
+    return img
 
 def gt_transform(K, img):
         img = np.array(img)[...]
@@ -82,11 +86,19 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
     gpu: bool = args.gpu and torch.cuda.is_available()
     device = torch.device("cuda") if gpu else torch.device("cpu")
     print(f">> Picked {device} to run experiments")
+    
+    if args.seed is not None:
+        torch.manual_seed(args.seed)
+        np.random.seed(args.seed)
+        random.seed(args.seed)
+        print(f"Using seed {args.seed}")
 
     K: int = datasets_params[args.dataset]['K']
+    in_channels: int = datasets_params[args.dataset]['in_channels']
+    data_format: str = datasets_params[args.dataset]['data_format']
     kernels: int = datasets_params[args.dataset]['kernels'] if 'kernels' in datasets_params[args.dataset] else 8
     factor: int = datasets_params[args.dataset]['factor'] if 'factor' in datasets_params[args.dataset] else 2
-    net = datasets_params[args.dataset]['net'](1, K, kernels=kernels, factor=factor)
+    net = datasets_params[args.dataset]['net'](in_channels, K, kernels=kernels, factor=factor) # Use in_channels
     net.init_weights()
     net.to(device)
 
@@ -103,7 +115,8 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
                              root_dir,
                              img_transform=img_transform,
                              gt_transform= partial(gt_transform, K),
-                             debug=args.debug)
+                             debug=args.debug,
+                             data_format=data_format)
     train_loader = DataLoader(train_set,
                               batch_size=B,
                               num_workers=5,
@@ -113,7 +126,8 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
                            root_dir,
                            img_transform=img_transform,
                            gt_transform=partial(gt_transform, K),
-                           debug=args.debug)
+                           debug=args.debug,
+                           data_format=data_format)
     val_loader = DataLoader(val_set,
                             batch_size=B,
                             num_workers=5,
@@ -245,6 +259,7 @@ def main():
     parser.add_argument('--debug', action='store_true',
                         help="Keep only a fraction (10 samples) of the datasets, "
                              "to test the logics around epochs and logging easily.")
+    parser.add_argument('--seed', type=int, default=42, help="Random seed for reproducibility.")
 
     args = parser.parse_args()
 

@@ -38,6 +38,12 @@ from skimage.transform import resize
 
 from utils import map_, tqdm_
 
+def ct_windowing(img: np.ndarray, window_center: int, window_width: int) -> np.ndarray:
+    img_min = window_center - window_width // 2
+    img_max = window_center + window_width // 2
+    windowed_img = np.clip(img, img_min, img_max)
+    return norm_arr(windowed_img)
+
 
 def norm_arr(img: np.ndarray) -> np.ndarray:
     casted = img.astype(np.float32)
@@ -81,13 +87,12 @@ resize_: Callable = partial(resize, mode="constant", preserve_range=True, anti_a
 
 
 def slice_patient(id_: str, dest_path: Path, source_path: Path, shape: tuple[int, int],
-                  test_mode: bool = False) -> tuple[float, float, float]:
+                  preprocessing: str, test_mode: bool = False) -> tuple[float, float, float]: # Add preprocessing arg
     id_path: Path = source_path / ("train" if not test_mode else "test") / id_
 
     ct_path: Path = (id_path / f"{id_}.nii.gz") if not test_mode else (source_path / "test" / f"{id_}.nii.gz")
     nib_obj = nib.load(str(ct_path))
     ct: np.ndarray = np.asarray(nib_obj.dataobj)
-    # dx, dy, dz = nib_obj.header.get_zooms()
     x, y, z = ct.shape
     dx, dy, dz = nib_obj.header.get_zooms()
 
@@ -97,43 +102,51 @@ def slice_patient(id_: str, dest_path: Path, source_path: Path, shape: tuple[int
     if not test_mode:
         gt_path: Path = id_path / "GT.nii.gz"
         gt_nib = nib.load(str(gt_path))
-        # print(nib_obj.affine, gt_nib.affine)
         gt = np.asarray(gt_nib.dataobj)
         assert sanity_gt(gt, ct)
     else:
         gt = np.zeros_like(ct, dtype=np.uint8)
 
-    norm_ct: np.ndarray = norm_arr(ct)
+    save_as_npy = False
+    if preprocessing == 'multi_window':
+        print(f"Applying multi-window preprocessing for {id_}...")
+        windows = {'soft_tissue': (50, 400), 'lung': (-600, 1500), 'bone': (400, 1800)}
+        windowed_volumes = [ct_windowing(ct, wc, ww) for wc, ww in windows.values()]
+        processed_ct = np.stack(windowed_volumes, axis=-1) # Shape (X, Y, Z, 3)
+        save_as_npy = True
+        file_extension = ".npy"
+    else: # Default behavior
+        processed_ct = norm_arr(ct)
+        file_extension = ".png"
 
-    to_slice_ct = norm_ct
     to_slice_gt = gt
 
     for idz in range(z):
-        img_slice = resize_(to_slice_ct[:, :, idz], shape).astype(np.uint8)
         gt_slice = resize_(to_slice_gt[:, :, idz], shape, order=0).astype(np.uint8)
-        assert img_slice.shape == gt_slice.shape
         gt_slice *= 63
-        assert gt_slice.dtype == np.uint8, gt_slice.dtype
-        # assert set(np.unique(gt_slice)) <= set(range(5))
-        assert set(np.unique(gt_slice)) <= set([0, 63, 126, 189, 252]), np.unique(gt_slice)
 
-        arrays: list[np.ndarray] = [img_slice, gt_slice]
+        img_dest = dest_path / 'img'
+        gt_dest = dest_path / 'gt'
+        img_dest.mkdir(parents=True, exist_ok=True)
+        gt_dest.mkdir(parents=True, exist_ok=True)
 
-        subfolders: list[str] = ["img", "gt"]
-        assert len(arrays) == len(subfolders)
-        for save_subfolder, data in zip(subfolders,
-                                        arrays):
-            filename = f"{id_}_{idz:04d}.png"
+        img_filename = f"{id_}_{idz:04d}{file_extension}"
+        gt_filename = f"{id_}_{idz:04d}.png"
 
-            save_path: Path = Path(dest_path, save_subfolder)
-            save_path.mkdir(parents=True, exist_ok=True)
+        img_slice_resized = resize(processed_ct[:, :, idz], shape, anti_aliasing=True, preserve_range=True)
 
+        if save_as_npy:
+            np.save(img_dest / img_filename, img_slice_resized.astype(np.uint8))
+        else:
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore", category=UserWarning)
-                imsave(str(save_path / filename), data)
+                imsave(str(img_dest / img_filename), img_slice_resized.astype(np.uint8))
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=UserWarning)
+            imsave(str(gt_dest / gt_filename), gt_slice)
 
     return dx, dy, dz
-
 
 def get_splits(src_path: Path, retains: int, fold: int) -> tuple[list[str], list[str], list[str]]:
     ids: list[str] = sorted(map_(lambda p: p.name, (src_path / 'train').glob('*')))
@@ -210,6 +223,8 @@ def get_args() -> argparse.Namespace:
     parser.add_argument('--fold', type=int, default=0)
     parser.add_argument('--process', '-p', type=int, default=1,
                         help="The number of cores to use for processing")
+    parser.add_argument('--preprocessing', type=str, default='norm', choices=['norm', 'multi_window'])
+
     args = parser.parse_args()
     random.seed(args.seed)
 

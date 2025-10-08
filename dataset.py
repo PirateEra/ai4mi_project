@@ -30,7 +30,7 @@ from PIL import Image
 from torch.utils.data import Dataset
 
 
-def make_dataset(root, subset) -> list[tuple[Path, Path | None]]:
+def make_dataset(root, subset, data_format='png') -> list[tuple[Path, Path | None]]:
     assert subset in ['train', 'val', 'test']
 
     root = Path(root)
@@ -39,7 +39,7 @@ def make_dataset(root, subset) -> list[tuple[Path, Path | None]]:
     img_path = root / subset / 'img'
     full_path = root / subset / 'gt'
 
-    images: list[Path] = sorted(img_path.glob("*.png"))
+    images: list[Path] = sorted(img_path.glob(f"*.{data_format}")) 
     full_labels: list[Path | None]
     if subset != 'test':
         full_labels = sorted(full_path.glob("*.png"))
@@ -51,7 +51,7 @@ def make_dataset(root, subset) -> list[tuple[Path, Path | None]]:
 
 class SliceDataset(Dataset):
     def __init__(self, subset, root_dir, img_transform=None,
-                 gt_transform=None, augment=False, equalize=False, debug=False):
+                 gt_transform=None, augment=False, equalize=False, debug=False, data_format='png'):
         self.root_dir: str = root_dir
         self.img_transform: Callable = img_transform
         self.gt_transform: Callable = gt_transform
@@ -72,16 +72,23 @@ class SliceDataset(Dataset):
     def __getitem__(self, index) -> dict[str, Union[Tensor, int, str]]:
         img_path, gt_path = self.files[index]
 
-        img: Tensor = self.img_transform(Image.open(img_path))
+        if img_path.suffix == '.png':
+            img_data = Image.open(img_path)
+        elif img_path.suffix == '.npy':
+            img_data = Image.fromarray(np.load(img_path))
+        else:
+            raise ValueError(f"Unsupported image format: {img_path.suffix}")
+
+        img: Tensor = self.img_transform(img_data)
 
         data_dict = {"images": img,
                      "stems": img_path.stem}
 
         if not self.test_mode:
             gt: Tensor = self.gt_transform(Image.open(gt_path))
-
             _, W, H = img.shape
             K, _, _ = gt.shape
+            C, W, H = img.shape
             assert gt.shape == (K, W, H)
 
             data_dict["gts"] = gt

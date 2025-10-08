@@ -78,6 +78,14 @@ datasets_params["SEGTHOR_2.5D"] = {
     'data_format': 'npy'
 }
 
+datasets_params["SEGTHOR_CLAHE"] = {'K': 5, 
+                                    'net': ENet, 
+                                    'B': 8, 'kernels': 8, 
+                                    'factor': 2, 
+                                    'in_channels': 3, 
+                                    'data_format': 'png'}
+
+
 def img_transform(img):
     if img.mode != 'RGB':
         img = img.convert('RGB') 

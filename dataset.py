@@ -78,10 +78,7 @@ class SliceDataset(Dataset):
             img_data = Image.open(img_path)
             img: Tensor = self.img_transform(img_data)
         elif img_path.suffix == '.npy':
-            # Load numpy array and convert directly to tensor
             img_arr = np.load(img_path)
-            # Assuming the .npy file stores data in a format that needs transposing
-            # and normalization, similar to the original img_transform.
             img_arr = img_arr.transpose((2, 0, 1)) if img_arr.ndim == 3 else img_arr
             img_arr = img_arr / 255.0
             img: Tensor = torch.tensor(img_arr, dtype=torch.float32)

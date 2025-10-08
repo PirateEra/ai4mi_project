@@ -37,6 +37,10 @@ from skimage.io import imsave
 from skimage.transform import resize
 
 from utils import map_, tqdm_
+from skimage.exposure import equalize_adapthist
+
+def apply_clahe(img: np.ndarray) -> np.ndarray:
+    return (equalize_adapthist(img, clip_limit=0.01) * 255).astype(np.uint8)
 
 def ct_windowing(img: np.ndarray, window_center: int, window_width: int) -> np.ndarray:
     img_min = window_center - window_width // 2
@@ -121,6 +125,12 @@ def slice_patient(id_: str, dest_path: Path, source_path: Path, shape: tuple[int
         ct_norm = norm_arr(ct) 
         padded_ct = np.pad(ct_norm, pad_width, mode='constant')
         processed_ct = padded_ct
+    elif preprocessing == 'clahe': # <-- ADD THIS BLOCK
+        print(f"Applying CLAHE preprocessing for {id_}...")
+        ct_norm = norm_arr(ct)
+        processed_ct = np.zeros_like(ct_norm)
+        for idz in range(ct_norm.shape[2]):
+            processed_ct[:, :, idz] = apply_clahe(ct_norm[:, :, idz])
     elif preprocessing == 'multi_window':
         print(f"Applying multi-window preprocessing for {id_}...")
         windows = {'soft_tissue': (50, 400), 'lung': (-600, 1500), 'bone': (400, 1800)}
@@ -244,7 +254,7 @@ def get_args() -> argparse.Namespace:
     parser.add_argument('--fold', type=int, default=0)
     parser.add_argument('--process', '-p', type=int, default=1,
                         help="The number of cores to use for processing")
-    parser.add_argument('--preprocessing', type=str, default='norm', choices=['norm', 'multi_window'])
+    parser.add_argument('--preprocessing', type=str, default='norm', choices=['norm', 'multi_window', 'clahe'])    
     parser.add_argument('--slicing_mode', type=str, default='2d', choices=['2d', '2.5d'])
     parser.add_argument('--num_slices', type=int, default=3, help="Number of slices to stack for 2.5D mode.")
 

@@ -28,6 +28,7 @@ from typing import Callable, Union
 from torch import Tensor
 from PIL import Image
 from torch.utils.data import Dataset
+import numpy as np
 
 
 def make_dataset(root, subset, data_format='png') -> list[tuple[Path, Path | None]]:
@@ -60,7 +61,7 @@ class SliceDataset(Dataset):
 
         self.test_mode: bool = subset == 'test'
 
-        self.files = make_dataset(root_dir, subset)
+        self.files = make_dataset(root_dir, subset, data_format=data_format)
         if debug:
             self.files = self.files[:10]
 

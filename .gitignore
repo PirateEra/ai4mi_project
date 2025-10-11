@@ -5,5 +5,9 @@ results/
 volumes/
 ai4mi/
 __pycache__/
+models/*
 
 projects
+
+test_notebook.ipynb
+test_preprocessing.ipynb

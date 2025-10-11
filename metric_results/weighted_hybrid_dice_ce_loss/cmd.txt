@@ -1,0 +1,18 @@
+python -O distorch/compute_metrics.py   --ref_folder evaluation/ground_truth   --pred_folder evaluation/weighted_hybrid_dice_ce_loss   --ref_extension .nii.gz   --pred_extension .nii.gz   --num_classes 5   --ignored_classes 0   --metrics 3d_dice 3d_jaccard 3d_hd95 3d_assd pixel_accuracy confusion_matrix --save_folder metric_results/weighted_hybrid_dice_ce_loss
+
+>>> evaluation/weighted_hybrid_dice_ce_loss
+3d_dice [0.9978221  0.4583645  0.79609025 0.77454126 0.7624242 ]
+3d_jaccard [0.9956622  0.30150837 0.705321   0.6351616  0.61945415]
+3d_hd95 [      nan 20.350296 14.573529 10.713048 13.027451]
+3d_assd [      nan 6.5206885 5.77152   2.9893398 3.585395 ]
+pixel_accuracy [[0.99862784 0.7755681  0.7432614  0.9045517  0.78664255]]
+confusion_matrix [[[5.09554828e+07 2.60020000e+04 1.76684000e+04 6.97600000e+03
+   2.02084000e+04]
+  [3.33960000e+03 1.58240000e+04 4.63600000e+02 1.34800000e+02
+   9.32000000e+01]
+  [1.20828400e+05 1.91320000e+03 2.81306400e+05 5.20000000e+00
+   3.67040000e+03]
+  [1.34640000e+03 8.24000000e+01 4.00000000e-01 1.56236000e+04
+   0.00000000e+00]
+  [1.66236000e+04 2.56040000e+03 3.10800000e+02 4.00000000e-01
+   7.32604000e+04]]]

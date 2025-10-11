@@ -50,7 +50,7 @@ from utils import (Dcm,
                    dice_coef,
                    save_images)
 
-from losses import CrossEntropy, DiceLoss, HybridCrossEntropyDiceLoss
+from losses import CrossEntropy, DiceLoss, HybridCrossEntropyDiceLoss, WeightedHybridCrossEntropyDiceLoss
 
 datasets_params: dict[str, dict[str, Any]] = {}
 # K for the number of classes
@@ -128,14 +128,20 @@ def runTraining(args):
     print(f">>> Setting up to train on {args.dataset} with {args.mode}")
     net, optimizer, device, train_loader, val_loader, K = setup(args)
 
+    # Obtained in data_inspection.ipynb
+    class_weights = torch.tensor([8.81987128e-04, 1.92751974e+00, 1.12255853e-01, 2.51505616e+00, 4.44286254e-01], dtype=torch.float32, device=device)
+    class_weights_normalised = torch.tensor([0.0371, 1.7330, 0.4182, 1.9796, 0.8320], dtype=torch.float32, device=device)
+
     if args.mode == "full":
         # loss_fn = CrossEntropy(idk=list(range(K)))  # Supervise both background and foreground
         # loss_fn = DiceLoss(idk=list(range(K)))  # Supervise both background and foreground
-        loss_fn = HybridCrossEntropyDiceLoss(idk=list(range(K)))  # Supervise both background and foreground
+        # loss_fn = HybridCrossEntropyDiceLoss(idk=list(range(K)))  # Supervise both background and foreground
+        loss_fn = WeightedHybridCrossEntropyDiceLoss(idk=list(range(K)), class_weights=class_weights_normalised)  # Supervise both background and foreground
     elif args.mode in ["partial"] and args.dataset == 'SEGTHOR':
         # loss_fn = CrossEntropy(idk=[0, 1, 3, 4])  # Do not supervise the heart (class 2)
         # loss_fn = DiceLoss(idk=[0, 1, 3, 4])  # Do not supervise the heart (class 2)
-        loss_fn = HybridCrossEntropyDiceLoss(idk=[0, 1, 3, 4])  # Do not supervise the heart (class 2)
+        # loss_fn = HybridCrossEntropyDiceLoss(idk=[0, 1, 3, 4])  # Do not supervise the heart (class 2)
+        loss_fn = WeightedHybridCrossEntropyDiceLoss(idk=[0, 1, 3, 4], class_weights=class_weights_normalised)  # Do not supervise the heart (class 2)
     else:
         raise ValueError(args.mode, args.dataset)
 

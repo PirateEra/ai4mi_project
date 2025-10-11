@@ -22,7 +22,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-
+import torch
 from torch import einsum
 
 from utils import simplex, sset
@@ -39,13 +39,28 @@ class CrossEntropy():
         assert simplex(pred_softmax)
         assert sset(weak_target, [0, 1])
 
+        # log probability of selected classes
         log_p = (pred_softmax[:, self.idk, ...] + 1e-10).log()
         mask = weak_target[:, self.idk, ...].float()
 
-        loss = - einsum("bkwh,bkwh->", mask, log_p)
+        # Dynamically build einsum string based on number of spatial dims
+        # 'b' -> batch, 'k' -> channel, rest are spatial dims
+        spatial_dims = len(mask.shape) - 2
+        idx_str = ''.join(chr(119 + i) for i in range(spatial_dims))  # w,h,d -> 'w','x','y' etc
+        einsum_str = f"bk{idx_str},bk{idx_str}->"
+
+        loss = -torch.einsum(einsum_str, mask, log_p)
         loss /= mask.sum() + 1e-10
 
         return loss
+
+        # log_p = (pred_softmax[:, self.idk, ...] + 1e-10).log()
+        # mask = weak_target[:, self.idk, ...].float()
+
+        # loss = - einsum("bkwh,bkwh->", mask, log_p)
+        # loss /= mask.sum() + 1e-10
+
+        # return loss
 
 
 class PartialCrossEntropy(CrossEntropy):

@@ -25,9 +25,13 @@
 from pathlib import Path
 from typing import Callable, Union
 
+import torch
+import numpy as np
+import nibabel as nib
 from torch import Tensor
 from PIL import Image
 from torch.utils.data import Dataset
+from scipy.ndimage import zoom  # <-- needed for resizing
 
 
 def make_dataset(root, subset) -> list[tuple[Path, Path | None]]:
@@ -87,3 +91,90 @@ class SliceDataset(Dataset):
             data_dict["gts"] = gt
 
         return data_dict
+    
+
+# Helper function to resize volumes
+def resize_volume(volume, target_shape=(64, 64, 64)):
+    if volume.ndim == 4:  # [C, D, H, W]
+        c, d, h, w = volume.shape
+        factors = (1, target_shape[0]/d, target_shape[1]/h, target_shape[2]/w)
+    elif volume.ndim == 3:  # [D, H, W]
+        d, h, w = volume.shape
+        factors = (target_shape[0]/d, target_shape[1]/h, target_shape[2]/w)
+    else:
+        raise ValueError(f"Unsupported volume shape: {volume.shape}")
+    return zoom(volume, factors, order=1)
+
+
+class VolumeDataset(Dataset):
+    def __init__(self, subset, root_dir, img_transform = None,
+                 gt_transform = None, debug = False):
+        
+        assert subset in ["train", "val", "test"], "Subset must be train/val/test"
+        self.root_dir = Path(root_dir)
+        self.subset = subset
+        self.img_transform = img_transform
+        self.gt_transform = gt_transform
+        self.test_mode = subset == "test"
+
+        # Gather patient folders
+        subset_dir = self.root_dir / subset
+        if not subset_dir.exists():
+            raise FileNotFoundError(f"Subset folder not found: {subset_dir}")
+
+        self.patient_dirs = sorted([p for p in subset_dir.iterdir() if p.is_dir()])
+
+        if debug:
+            self.patient_dirs = self.patient_dirs[:5]
+
+        print(f">> Created {subset} dataset with {len(self)} volumes...")
+
+    def __len__(self):
+        return len(self.patient_dirs)
+
+    def __getitem__(self, index: int) -> dict[str, Union[torch.Tensor, str]]:
+        patient_dir = self.patient_dirs[index]
+        patient_id = patient_dir.name
+
+        ct_path = patient_dir / f"{patient_id}.nii.gz"
+        gt_path = patient_dir / "GT.nii.gz"
+
+        if not ct_path.exists():
+            raise FileNotFoundError(f"CT file missing: {ct_path}")
+        if not self.test_mode and not gt_path.exists():
+            raise FileNotFoundError(f"GT file missing: {gt_path}")
+
+        # Load CT and GT
+        ct_img = nib.load(str(ct_path))
+        ct_data = np.asarray(ct_img.dataobj, dtype=np.float32)
+
+        # Load GT if available
+        gt_data = None
+        if not self.test_mode:
+            gt_img = nib.load(str(gt_path))
+            gt_data = np.asarray(gt_img.dataobj, dtype=np.float32)
+
+        # WEGHALEN
+        ct_data = resize_volume(ct_data, target_shape=(64, 64, 64))
+        if gt_data is not None:
+            gt_data = resize_volume(gt_data, target_shape=(64, 64, 64))
+
+        # Apply transforms (if any)
+        if self.img_transform:
+            ct_data = self.img_transform(ct_data)
+
+        if gt_data is not None and self.gt_transform:
+            gt_data = self.gt_transform(gt_data)
+
+        # Convert to torch tensors if not handled by transform
+        if not isinstance(ct_data, torch.Tensor):
+            ct_data = torch.from_numpy(ct_data).unsqueeze(0)  # [1, D, H, W]
+        if gt_data is not None and not isinstance(gt_data, torch.Tensor):
+            gt_data = torch.from_numpy(gt_data).unsqueeze(0)  # [1, D, H, W]
+        
+        sample = {"images": ct_data, "stems": patient_id}
+        if gt_data is not None:
+            sample["gts"] = gt_data
+
+        return sample
+    

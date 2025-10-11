@@ -37,7 +37,7 @@ from torch import nn, Tensor
 from torchvision import transforms
 from torch.utils.data import DataLoader
 
-from functools import partial 
+from functools import partial
 
 from dataset import SliceDataset
 from ShallowNet import shallowCNN
@@ -58,6 +58,13 @@ datasets_params: dict[str, dict[str, Any]] = {}
 datasets_params["TOY2"] = {'K': 2, 'net': shallowCNN, 'B': 2, 'kernels': 8, 'factor': 2}
 datasets_params["SEGTHOR"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
 datasets_params["SEGTHOR_CLEAN"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
+
+optimizers = {
+        'adam': lambda net: torch.optim.Adam(net.parameters(), lr=0.0005, betas=(0.9, 0.999)),
+        'adam_w': lambda net: torch.optim.AdamW(net.parameters(), lr=0.0005, betas=(0.9, 0.999)),
+        'nag': lambda net: torch.optim.SGD(net.parameters(), lr=0.01, momentum=0.9, nesterov=True),
+        'n_adam': lambda net: torch.optim.NAdam(net.parameters(), lr=0.002, betas=(0.9, 0.999), momentum_decay=0.004),
+}
 
 def img_transform(img):
         img = img.convert('L')
@@ -90,8 +97,7 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
     net.init_weights()
     net.to(device)
 
-    lr = 0.0005
-    optimizer = torch.optim.Adam(net.parameters(), lr=lr, betas=(0.9, 0.999))
+    optimizer = optimizers[args.optim](net)
 
     # Dataset part
     B: int = datasets_params[args.dataset]['B']
@@ -237,6 +243,7 @@ def main():
 
     parser.add_argument('--epochs', default=20, type=int)
     parser.add_argument('--dataset', default='TOY2', choices=datasets_params.keys())
+    parser.add_argument('--optim', default='adam', choices=optimizers.keys())
     parser.add_argument('--mode', default='full', choices=['partial', 'full'])
     parser.add_argument('--dest', type=Path, required=True,
                         help="Destination directory to save the results (predictions and weights).")

@@ -39,9 +39,10 @@ from torch.utils.data import DataLoader
 
 from functools import partial 
 
-from dataset import SliceDataset
+from dataset import SliceDataset, VolumeDataset
 from ShallowNet import shallowCNN
 from ENet import ENet
+from UNet3D import UNet3D
 from utils import (Dcm,
                    class2one_hot,
                    probs2one_hot,
@@ -51,6 +52,7 @@ from utils import (Dcm,
                    save_images)
 
 from losses import (CrossEntropy)
+from PIL import Image
 
 datasets_params: dict[str, dict[str, Any]] = {}
 # K for the number of classes
@@ -58,13 +60,17 @@ datasets_params: dict[str, dict[str, Any]] = {}
 datasets_params["TOY2"] = {'K': 2, 'net': shallowCNN, 'B': 2, 'kernels': 8, 'factor': 2}
 datasets_params["SEGTHOR"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
 datasets_params["SEGTHOR_CLEAN"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
+# datasets_params["SEGTHOR_3D"] = {'K': 5, 'net': UNet3D, 'B': 4, 'kernels': 8, 'factor': 2}
+datasets_params["segthor_preprocessing"] = {'K': 5, 'net': UNet3D, 'B': 4, 'kernels': 8, 'factor': 2}
 
 def img_transform(img):
+    if isinstance(img, Image.Image):
         img = img.convert('L')
-        img = np.array(img)[np.newaxis, ...]
-        img = img / 255  # max <= 1
-        img = torch.tensor(img, dtype=torch.float32)
-        return img
+        img = np.array(img)
+    img = img[np.newaxis, ...]
+    img = img / 255.0
+    img = torch.tensor(img, dtype=torch.float32)
+    return img
 
 def gt_transform(K, img):
         img = np.array(img)[...]
@@ -90,6 +96,9 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
     net.init_weights()
     net.to(device)
 
+    # dataset_class = VolumeDataset if args.dataset == 'SEGTHOR_3D' else SliceDataset
+    dataset_class = VolumeDataset if args.dataset == 'segthor_preprocessing' else SliceDataset
+
     lr = 0.0005
     optimizer = torch.optim.Adam(net.parameters(), lr=lr, betas=(0.9, 0.999))
 
@@ -98,8 +107,7 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
     root_dir = Path("data") / args.dataset
 
 
-
-    train_set = SliceDataset('train',
+    train_set = dataset_class('train',
                              root_dir,
                              img_transform=img_transform,
                              gt_transform= partial(gt_transform, K),
@@ -109,7 +117,7 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
                               num_workers=5,
                               shuffle=True)
 
-    val_set = SliceDataset('val',
+    val_set = dataset_class('val',
                            root_dir,
                            img_transform=img_transform,
                            gt_transform=partial(gt_transform, K),
@@ -175,7 +183,7 @@ def runTraining(args):
 
                     # Sanity tests to see we loaded and encoded the data correctly
                     assert 0 <= img.min() and img.max() <= 1
-                    B, _, W, H = img.shape
+                    B = img.shape[0]
 
                     pred_logits = net(img)
                     pred_probs = F.softmax(1 * pred_logits, dim=1)  # 1 is the temperature parameter

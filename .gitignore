@@ -4,6 +4,7 @@ data/*
 results/
 volumes/
 ai4mi/
+distorch/
 __pycache__/
 
 projects

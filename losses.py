@@ -54,15 +54,6 @@ class CrossEntropy():
 
         return loss
 
-        # log_p = (pred_softmax[:, self.idk, ...] + 1e-10).log()
-        # mask = weak_target[:, self.idk, ...].float()
-
-        # loss = - einsum("bkwh,bkwh->", mask, log_p)
-        # loss /= mask.sum() + 1e-10
-
-        # return loss
-
-
 class PartialCrossEntropy(CrossEntropy):
     def __init__(self, **kwargs):
         super().__init__(idk=[1], **kwargs)

@@ -47,6 +47,23 @@ class CrossEntropy():
 
         return loss
 
+class DiceLoss():
+    def __init__(self, **kwargs):
+        self.idk = kwargs['idk']
+        print(f"Initialized {self.__class__.__name__} with {kwargs}")
+
+    def __call__(self, pred_softmax, weak_target):
+        pred = pred_softmax[:, self.idk, ...]
+        target = weak_target[:, self.idk, ...].float()
+
+        num = 2 * (pred * target).sum(dim=(0,2,3))  
+        # Small addition is to prevent dividing by 0
+        den = (pred.pow(2) + target.pow(2)).sum(dim=(0,2,3)) + 1e-6
+
+        dice_per_class = num / den
+        loss = 1 - dice_per_class.mean()
+        return loss
+
 
 class PartialCrossEntropy(CrossEntropy):
     def __init__(self, **kwargs):

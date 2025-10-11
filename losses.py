@@ -64,6 +64,22 @@ class DiceLoss():
         loss = 1 - dice_per_class.mean()
         return loss
 
+class HybridCrossEntropyDiceLoss():
+    def __init__(self, **kwargs):
+        self.idk = kwargs['idk']
+        self.ce_weight = kwargs.get('ce_weight', 1.0)
+        self.dice_weight = kwargs.get('dice_weight', 1.0)
+        print(f"Initialized {self.__class__.__name__} with CE={self.ce_weight}, Dice={self.dice_weight}, idk={self.idk}")
+
+        self.ce_fn = CrossEntropy(**kwargs)
+        self.dice_fn = DiceLoss(**kwargs)
+
+    def __call__(self, pred_softmax, weak_target):
+        ce_loss = self.ce_fn(pred_softmax, weak_target)
+        dice_loss = self.dice_fn(pred_softmax, weak_target)
+        loss = self.ce_weight * ce_loss + self.dice_weight * dice_loss
+        return loss
+
 
 class PartialCrossEntropy(CrossEntropy):
     def __init__(self, **kwargs):

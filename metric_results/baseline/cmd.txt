@@ -1,0 +1,19 @@
+(ai4mi-py311) david@LAPTOP-TPJJ04J1:~/medicalai/project/ai4mi_project$ python -O distorch/compute_metrics.py   --ref_folder evaluation/ground_truth   --pred_folder evaluation/baseline/val   --ref_extension .nii.gz   --pred_extension .nii.gz   --num_classes 5   --ignored_classes 0   --metrics 3d_dice 3d_jaccard 3d_hd95 3d_assd pixel_accuracy confusion_matrix --save_folder metric_results/baseline
+
+>>> evaluation/baseline/val
+3d_dice [0.9981656  0.45754176 0.82809603 0.8032592  0.7412927 ]
+3d_jaccard [0.996342   0.3081769  0.72525823 0.67788565 0.60216045]
+3d_hd95 [       nan 16.92401   12.7381525 22.590765  14.801661 ]
+3d_assd [      nan 4.419904  5.143898  3.435739  3.6073768]
+pixel_accuracy [[0.99917686 0.4353114  0.7742908  0.78431404 0.6882802 ]]
+confusion_matrix [[[5.09837948e+07 5.84200000e+03 2.39308000e+04 2.31240000e+03
+   1.04576000e+04]
+  [1.03340000e+04 8.75840000e+03 5.17200000e+02 6.36000000e+01
+   1.82000000e+02]
+  [9.65212000e+04 2.85600000e+02 3.09220800e+05 0.00000000e+00
+   1.69600000e+03]
+  [3.31640000e+03 1.27200000e+02 0.00000000e+00 1.36092000e+04
+   0.00000000e+00]
+  [2.56816000e+04 8.46000000e+02 1.35480000e+03 0.00000000e+00
+   6.48732000e+04]]]
+(ai4mi-py311) david@LAPTOP-TPJJ04J1:~/medicalai/project/ai4mi_project$

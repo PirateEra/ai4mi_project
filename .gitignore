@@ -5,6 +5,7 @@ results/
 volumes/
 ai4mi/
 distorch/
+evaluation/
 __pycache__/
 
 projects

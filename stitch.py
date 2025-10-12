@@ -24,106 +24,186 @@
 
 import re
 import argparse
-from itertools import repeat
 from pathlib import Path
-from typing import Match, Pattern
+from collections import defaultdict
+import os
+from multiprocessing import Pool
+from functools import partial
 
 import numpy as np
 import nibabel as nib
 from skimage.io import imread
 from skimage.transform import resize
+from skimage.measure import label
+from scipy.ndimage import binary_opening, binary_closing
+from utils import tqdm_
 
-from utils import map_, tqdm_
+def post_process_cca(nii_path: Path, *, dest_dir: Path, min_size_fraction=0.05):
+    """Removes small, disconnected components from a 3D NIfTI segmentation."""
+    nii = nib.load(nii_path)
+    volume = np.asarray(nii.dataobj)
+    cleaned_volume = np.zeros_like(volume)
+    
+    for class_label in np.unique(volume):
+        if class_label == 0: continue
+        
+        class_mask = (volume == class_label)
+        labeled_mask, num_components = label(class_mask, return_num=True, connectivity=3)
+        if num_components > 0:
+            component_sizes = np.bincount(labeled_mask.ravel())[1:]
+            min_size = component_sizes.max() * min_size_fraction
+            for i, size in enumerate(component_sizes):
+                if size > min_size:
+                    cleaned_volume[labeled_mask == (i + 1)] = class_label
+    
+    cleaned_nii = nib.Nifti1Image(cleaned_volume.astype(np.uint8), nii.affine, nii.header)
+    nib.save(cleaned_nii, dest_dir / nii_path.name)
+
+def post_process_morph(nii_path: Path, *, dest_dir: Path):
+    """Applies morphological opening and closing to a 3D NIfTI segmentation."""
+    nii = nib.load(nii_path)
+    volume = np.asarray(nii.dataobj)
+    cleaned_volume = np.zeros_like(volume)
+
+    for class_label in np.unique(volume):
+        if class_label == 0: continue
+        class_mask = (volume == class_label)
+        opened_mask = binary_opening(class_mask, structure=np.ones((3,3,3)))
+        closed_mask = binary_closing(opened_mask, structure=np.ones((3,3,3)))
+        cleaned_volume[closed_mask] = class_label
+            
+    cleaned_nii = nib.Nifti1Image(cleaned_volume.astype(np.uint8), nii.affine, nii.header)
+    nib.save(cleaned_nii, dest_dir / nii_path.name)
+
+def dice_score_3d(pred_vol, gt_vol, num_classes):
+    """Calculates the 3D Dice score for each foreground class."""
+    scores = {}
+    for k in range(1, num_classes):
+        pred_k = (pred_vol == k)
+        gt_k = (gt_vol == k)
+        intersection = np.sum(pred_k * gt_k)
+        volumes = np.sum(pred_k) + np.sum(gt_k)
+        
+        if volumes == 0:
+            dice = 1.0
+        else:
+            dice = (2. * intersection) / volumes
+        scores[f'Class_{k}'] = dice
+    return scores
 
 
-def get_z(image: Path) -> int:
-    return int(image.stem.split('_')[-1])
+def stitch_and_resize(patient_id: str, slice_files: list[Path], source_scan_path: Path, num_classes: int) -> nib.Nifti1Image | None:
+    """Helper function to create a stitched NIfTI volume from slices."""
+    if not source_scan_path.exists():
+        print(f"Warning: Source scan for {patient_id} not found at '{source_scan_path}'. Skipping.")
+        return None
 
+    slice_files.sort(key=lambda p: int(p.stem.split('_')[-1]))
+    
+    orig_nib = nib.load(source_scan_path)
+    orig_shape = orig_nib.shape
+    
+    stitched_volume = np.zeros(orig_shape, dtype=np.uint8)
+    multiplier = 63 if num_classes == 5 else (255 / (num_classes - 1))
 
-def merge_patient(id_: str, dest_folder: str, images: list[Path],
-                  idxes: list[int], K: int, source_pattern: str) -> None:
-    # print(source_pattern.format(id_=id_))
-    orig_nib = nib.load(source_pattern.format(id_=id_))
-    orig_shape = np.asarray(orig_nib.dataobj).shape
-    # print(orig_nib.affine)
-
-    X, Y, Z = orig_shape
-    assert Z == len(idxes)
-
-    res_arr: np.ndarray = np.zeros((X, Y, Z), dtype=np.int16)
-
-    for idx in idxes:
-        img: Path = images[idx]
-
-        z = get_z(img)
-        img_arr = imread(img)
-        assert img_arr.dtype == np.uint8
-        assert set(np.unique(img_arr)) <= set(range(K))
-
-        resized: np.ndarray = resize(img_arr, (X, Y),
-                                     mode="constant",
-                                     preserve_range=True,
-                                     anti_aliasing=False,
-                                     order=0)
-
-        res_arr[:, :, z] = resized[...]
-
-    assert set(np.unique(res_arr)) <= set(range(K))
-    assert orig_shape == res_arr.shape, (orig_shape, res_arr.shape)
-
-    # res_arr = res_arr.astype(np.int16)
-    res_arr //= 63  # For segthor only
-    assert set(np.unique(res_arr)) == set(range(5)), np.uint8(res_arr)
-
-    new_nib = nib.nifti1.Nifti1Image(res_arr, affine=orig_nib.affine, header=orig_nib.header)
-    nib.save(new_nib, (Path(dest_folder) / id_).with_suffix(".nii.gz"))
+    for slice_file in slice_files:
+        slice_idx = int(slice_file.stem.split('_')[-1])
+        slice_img = imread(slice_file)
+        
+        resized_slice = resize(slice_img, orig_shape[:2], order=0, preserve_range=True, anti_aliasing=False)
+        class_labels = np.round(resized_slice / multiplier).astype(np.uint8)
+        
+        if slice_idx < stitched_volume.shape[2]:
+            stitched_volume[:, :, slice_idx] = class_labels
+        
+    return nib.Nifti1Image(stitched_volume, orig_nib.affine, orig_nib.header)
 
 
 def main(args) -> None:
-    images: list[Path] = list(Path(args.data_folder).glob("*.png"))
-    grouping_regex: Pattern = re.compile(args.grp_regex)
+    print("\n" + "="*20 + " STEP 1: Stitching 2D slices " + "="*20)
+    pred_slice_dir = Path(args.data_folder)
+    stitched_dir = Path(args.dest_folder) / "1_stitched"
+    stitched_dir.mkdir(parents=True, exist_ok=True)
+    
+    patient_slices = defaultdict(list)
+    grouping_regex = re.compile(args.grp_regex)
+    for slice_file in pred_slice_dir.glob("*.png"):
+        match = grouping_regex.match(slice_file.name)
+        if match:
+            patient_slices[match.group(1)].append(slice_file)
 
-    stems: list[str] = map_(lambda p: p.stem, images)
+    for patient_id, files in tqdm_(patient_slices.items(), desc="Stitching Patients"):
+        source_scan_path = Path(args.source_scan_pattern.format(id_=patient_id))
+        stitched_nii = stitch_and_resize(patient_id, files, source_scan_path, args.num_classes)
+        if stitched_nii:
+            nib.save(stitched_nii, stitched_dir / f"{patient_id}.nii.gz")
+    print(f"Stitching complete. Volumes saved to '{stitched_dir}'")
+    
+    final_pred_dir = stitched_dir
+    if args.cca:
+        print("\n" + "="*20 + " STEP 2: Applying CCA Post-Processing " + "="*20)
+        cca_dir = Path(args.dest_folder) / "2_cleaned_cca"
+        cca_dir.mkdir(exist_ok=True)
+        p_cca = partial(post_process_cca, dest_dir=cca_dir)
+        with Pool(os.cpu_count()) as pool:
+            pool.map(p_cca, list(stitched_dir.glob("*.nii.gz")))
+        final_pred_dir = cca_dir
+        print(f"CCA cleaning complete. Volumes saved to '{cca_dir}'")
 
-    matches: list[Match] = map_(grouping_regex.match, stems)  # type: ignore
-    patients: list[str] = [match.group(1) for match in matches]
-    unique_patients: list[str] = list(set(patients))
-    print(unique_patients)
-    assert len(unique_patients) < len(images)
-    print(f"Found {len(unique_patients)} unique patients out of {len(images)} images ; regex: {args.grp_regex}")
+    if args.morph:
+        print("\n" + "="*20 + " STEP 2: Applying Morphological Post-Processing " + "="*20)
+        morph_dir = Path(args.dest_folder) / "2_cleaned_morph"
+        morph_dir.mkdir(exist_ok=True)
+        p_morph = partial(post_process_morph, dest_dir=morph_dir)
+        with Pool(os.cpu_count()) as pool:
+            pool.map(p_morph, list(stitched_dir.glob("*.nii.gz")))
+        final_pred_dir = morph_dir
+        print(f"Morphological cleaning complete. Volumes saved to '{morph_dir}'")
 
-    idx_map: dict[str, list[int]] = dict(zip(unique_patients, repeat(None)))  # type: ignore
-    for i, patient in enumerate(patients):
-        if not idx_map[patient]:
-            idx_map[patient] = []
+    if not args.gt_dir:
+        print("\n--gt_dir not provided. Skipping metric calculation.")
+        return
+        
+    print("\n" + "="*20 + " STEP 3: Calculating 3D Metrics " + "="*20)
+    gt_dir = Path(args.gt_dir)
+    all_scores = defaultdict(list)
+    for pred_path in final_pred_dir.glob("*.nii.gz"):
+        gt_path = gt_dir / pred_path.name
+        if not gt_path.exists():
+            continue
+        
+        pred_vol = np.asarray(nib.load(pred_path).dataobj)
+        gt_vol = np.asarray(nib.load(gt_path).dataobj)
+        
+        scores = dice_score_3d(pred_vol, gt_vol, args.num_classes)
+        for k, v in scores.items():
+            all_scores[k].append(v)
 
-        idx_map[patient] += [i]
-
-    # print(idx_map)
-    assert sum(len(idx_map[k]) for k in unique_patients) == len(images)
-
-    args.dest_folder.mkdir(parents=True, exist_ok=True)
-
-    for p in tqdm_(unique_patients):
-        merge_patient(p, args.dest_folder, images, idx_map[p], args.num_classes, args.source_scan_pattern)
-    # mmap_(lambda p: merge_patient(p, args.dest_folder, images, idx_map[p], K=args.num_classes), patients)
+    print("\n--- Mean 3D Dice Scores ---")
+    mean_scores = {k: np.mean(v) for k, v in all_scores.items()}
+    for k, v in sorted(mean_scores.items()):
+        print(f"{k}: {np.mean(v):.4f}")
+    
+    fg_scores = [v for k, v in mean_scores.items() if k != 'Class_0']
+    if fg_scores:
+        print("-" * 27)
+        print(f"Mean Foreground Dice: {np.mean(fg_scores):.4f}")
 
 
 def get_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description='Merging slices parameters')
-    parser.add_argument('--data_folder', type=Path, required=True,
-                        help="The folder containing the images to predict")
-    parser.add_argument('--source_scan_pattern', type=str, required=True,
-                        help="The pattern to get the original scan. This is used to get the correct metadata")
-    parser.add_argument('--dest_folder', type=Path, required=True)
-    parser.add_argument('--grp_regex', type=str, required=True)
-
-    parser.add_argument('--num_classes', type=int, default=4)
+    parser = argparse.ArgumentParser(description='3D Evaluation: Stitch, Clean, and Compute Metrics.')
+    parser.add_argument('--data_folder', type=str, required=True, help="Folder with 2D predicted slices (.png).")
+    parser.add_argument('--dest_folder', type=str, required=True, help="Folder to save all outputs (stitched, cleaned).")
+    parser.add_argument('--source_scan_pattern', type=str, required=True, help="Pattern for original scans, e.g., 'data/segthor_raw/train/{id_}/{id_}.nii.gz'.")
+    parser.add_argument('--grp_regex', type=str, required=True, help="Regex to extract patient ID, e.g., '^(Patient_CT_\\d+)_\\d{4}$'.")
+    parser.add_argument('--num_classes', type=int, default=5)
+    
+    parser.add_argument('--gt_dir', type=str, help="[Optional] Directory with 3D ground truth NIfTI files for metric calculation.")
+    parser.add_argument('--cca', action='store_true', help="Enable Connected Components Analysis post-processing.")
+    parser.add_argument('--morph', action='store_true', help="Enable morphological post-processing.")
 
     args = parser.parse_args()
-
     print(args)
-
     return args
 
 

@@ -58,22 +58,10 @@ class BottleNeck(nn.Module):
                      *, dropoutRate=0.01, dilation=1,
                      asym: bool = False, dilate_last: bool = False):
                 super().__init__()
-                self.in_dim = in_dim
-                self.out_dim = out_dim
                 mid_dim: int = in_dim // projectionFactor
-
-                # Main branch
-
-                # Secondary branch
                 self.block0 = conv_block(in_dim, mid_dim, kernel_size=1)
-
-                if not asym:
-                        self.block1 = conv_block(mid_dim, mid_dim, kernel_size=3, padding=dilation, dilation=dilation)
-                else:
-                        self.block1 = conv_block_asym(mid_dim, mid_dim, kernel_size=5)
-
+                self.block1 = conv_block_asym(mid_dim, mid_dim, kernel_size=5) if asym else conv_block(mid_dim, mid_dim, kernel_size=3, padding=dilation, dilation=dilation)
                 self.block2 = conv_block(mid_dim, out_dim, kernel_size=1)
-
                 self.do = nn.Dropout(p=dropoutRate)
                 self.PReLU_out = nn.PReLU()
 
@@ -85,15 +73,8 @@ class BottleNeck(nn.Module):
                         self.conv_out = nn.Identity()
 
         def forward(self, in_) -> Tensor:
-                # Main branch
-                # Secondary branch
-                b0 = self.block0(in_)
-                b1 = self.block1(b0)
-                b2 = self.block2(b1)
-                do = self.do(b2)
-
-                output = self.PReLU_out(self.conv_out(in_) + do)
-
+                other_branch = self.do(self.block2(self.block1(self.block0(in_))))
+                output = self.PReLU_out(self.conv_out(in_) + other_branch)
                 return output
 
 
@@ -101,189 +82,135 @@ class BottleNeckDownSampling(nn.Module):
         def __init__(self, in_dim, out_dim, projectionFactor):
                 super().__init__()
                 mid_dim: int = in_dim // projectionFactor
-
-                # Main branch
                 self.maxpool0 = nn.MaxPool2d(2, return_indices=True)
-
-                # Secondary branch
                 self.block0 = conv_block(in_dim, mid_dim, kernel_size=2, padding=0, stride=2)
                 self.block1 = conv_block(mid_dim, mid_dim, kernel_size=3, padding=1)
                 self.block2 = conv_block(mid_dim, out_dim, kernel_size=1)
-
-                # Regularizer
                 self.do = nn.Dropout(p=0.01)
                 self.PReLU = nn.PReLU()
 
-                # Out
-
         def forward(self, in_) -> tuple[Tensor, Tensor]:
-                # Main branch
                 maxpool_output, indices = self.maxpool0(in_)
+                other_branch = self.do(self.block2(self.block1(self.block0(in_))))
+                
+                b, c_main, h, w = maxpool_output.shape
+                c_other = other_branch.shape[1]
 
-                # Secondary branch
-                b0 = self.block0(in_)
-                b1 = self.block1(b0)
-                b2 = self.block2(b1)
-                do = self.do(b2)
+                if c_other > c_main:
+                    padding = torch.zeros(b, c_other - c_main, h, w, device=in_.device)
+                    maxpool_output = torch.cat([maxpool_output, padding], dim=1)
 
-                _, c, _, _ = maxpool_output.shape
-                output = do
-                output[:, :c, :, :] += maxpool_output
-
-                final_output = self.PReLU(output)
-
-                return final_output, indices
+                return self.PReLU(maxpool_output + other_branch), indices
 
 
 class BottleNeckUpSampling(nn.Module):
         def __init__(self, in_dim, out_dim, projectionFactor):
                 super().__init__()
-                mid_dim: int = in_dim // projectionFactor
-
-                # Main branch
                 self.unpool = nn.MaxUnpool2d(2)
-
-                # Secondary branch
-                self.block0 = conv_block(in_dim, mid_dim, kernel_size=3, padding=1)
-                self.block1 = conv_block(mid_dim, mid_dim, kernel_size=3, padding=1)
-                self.block2 = conv_block(mid_dim, out_dim, kernel_size=1)
-
-                # Regularizer
-                self.do = nn.Dropout(p=0.01)
-                self.PReLU = nn.PReLU()
-
-                # Out
+                self.bottleneck = BottleNeck(in_dim, out_dim, projectionFactor, dropoutRate=0.1)
 
         def forward(self, args) -> Tensor:
-                # nn.Sequential cannot handle multiple parameters:
                 in_, indices, skip = args
-
-                # Main branch
-                up = self.unpool(in_, indices)
-
-                # Secondary branch
-                b0 = self.block0(torch.cat((up, skip), dim=1))
-                b1 = self.block1(b0)
-                b2 = self.block2(b1)
-                do = self.do(b2)
-
-                output = self.PReLU(up + do)
-
-                return output
+                unpooled = self.unpool(in_, indices, output_size=skip.size())
+                concatenated = torch.cat((unpooled, skip), dim=1)
+                return self.bottleneck(concatenated)
 
 
 class ENet(nn.Module):
         def __init__(self, in_dim: int, out_dim: int, **kwargs):
                 super().__init__()
-                F: int = kwargs["factor"] if "factor" in kwargs else 4  # Projecting factor
-                K: int = kwargs["kernels"] if "kernels" in kwargs else 16  # n_kernels
+                F: int = kwargs.get("factor", 4)
+                K: int = kwargs.get("kernels", 16)
 
-                # from models.enet import (BottleNeck,
-                #                          BottleNeckDownSampling,
-                #                          BottleNeckUpSampling,
-                #                          conv_block)
+                init_conv_out = K - in_dim
+                self.conv0 = nn.Conv2d(in_dim, init_conv_out, kernel_size=3, stride=2, padding=1) if init_conv_out > 0 else nn.Identity()
+                self.maxpool0 = nn.MaxPool2d(2, return_indices=False)
 
-                # Initial operations
-                self.conv0 = nn.Conv2d(in_dim, K - in_dim, kernel_size=3, stride=2, padding=1)
-                self.maxpool0 = nn.MaxPool2d(2, return_indices=False, ceil_mode=False)
-
-                # Downsampling half
                 self.bottleneck1_0 = BottleNeckDownSampling(K, K * 4, F)
-                self.bottleneck1_1 = nn.Sequential(BottleNeck(K * 4, K * 4, F),
-                                                   BottleNeck(K * 4, K * 4, F),
-                                                   BottleNeck(K * 4, K * 4, F),
-                                                   BottleNeck(K * 4, K * 4, F))
+                self.bottleneck1_1 = nn.Sequential(*[BottleNeck(K * 4, K * 4, F) for _ in range(4)])
                 self.bottleneck2_0 = BottleNeckDownSampling(K * 4, K * 8, F)
-                self.bottleneck2_1 = nn.Sequential(BottleNeck(K * 8, K * 8, F, dropoutRate=0.1),
-                                                   BottleNeck(K * 8, K * 8, F, dilation=2),
-                                                   BottleNeck(K * 8, K * 8, F, dropoutRate=0.1, asym=True),
-                                                   BottleNeck(K * 8, K * 8, F, dilation=4),
-                                                   BottleNeck(K * 8, K * 8, F, dropoutRate=0.1),
-                                                   BottleNeck(K * 8, K * 8, F, dilation=8),
-                                                   BottleNeck(K * 8, K * 8, F, dropoutRate=0.1, asym=True),
-                                                   BottleNeck(K * 8, K * 8, F, dilation=16))
-
-                # Middle operations
-                self.bottleneck3 = nn.Sequential(BottleNeck(K * 8, K * 8, F, dropoutRate=0.1),
-                                                 BottleNeck(K * 8, K * 8, F, dilation=2),
-                                                 BottleNeck(K * 8, K * 8, F, dropoutRate=0.1, asym=True),
-                                                 BottleNeck(K * 8, K * 8, F, dilation=4),
-                                                 BottleNeck(K * 8, K * 8, F, dropoutRate=0.1),
-                                                 BottleNeck(K * 8, K * 8, F, dilation=8),
-                                                 BottleNeck(K * 8, K * 8, F, dropoutRate=0.1, asym=True),
-                                                 BottleNeck(K * 8, K * 4, F, dilation=16, dilate_last=True))
-
-                # Upsampling half
-                self.bottleneck4 = nn.Sequential(BottleNeckUpSampling(K * 8, K * 4, F),
-                                                 BottleNeck(K * 4, K * 4, F, dropoutRate=0.1),
-                                                 BottleNeck(K * 4, K, F, dropoutRate=0.1))
-                self.bottleneck5 = nn.Sequential(BottleNeckUpSampling(K * 2, K, F),
-                                                 BottleNeck(K, K, F, dropoutRate=0.1))
-
-                # Final upsampling and covolutions
-                self.final = nn.Sequential(conv_block(K, K, kernel_size=3, padding=1, bias=False, stride=1),
-                                           conv_block(K, K, kernel_size=3, padding=1, bias=False, stride=1),
-                                           nn.Conv2d(K, out_dim, kernel_size=1))
-
+                self.bottleneck2_1 = nn.Sequential(
+                    BottleNeck(K * 8, K * 8, F, dropoutRate=0.1),
+                    BottleNeck(K * 8, K * 8, F, dilation=2),
+                    BottleNeck(K * 8, K * 8, F, asym=True),
+                    BottleNeck(K * 8, K * 8, F, dilation=4),
+                    BottleNeck(K * 8, K * 8, F),
+                    BottleNeck(K * 8, K * 8, F, dilation=8),
+                    BottleNeck(K * 8, K * 8, F, asym=True),
+                    BottleNeck(K * 8, K * 8, F, dilation=16)
+                )
+                self.bottleneck3 = self.bottleneck2_1
+                
+                self.bottleneck4_0 = BottleNeckUpSampling(K*8 + K*4, K*4, F)
+                self.bottleneck4_1 = BottleNeck(K*4, K, F)
+                
+                self.bottleneck5_0 = BottleNeckUpSampling(K + K, K, F)
+                self.bottleneck5_1 = BottleNeck(K, K, F)
+                
+                self.final = nn.ConvTranspose2d(K, out_dim, kernel_size=2, stride=2)
                 print(f"> Initialized {self.__class__.__name__} ({in_dim=}->{out_dim=}) with {kwargs}")
 
         def forward(self, input):
-                # Initial operations
-                conv_0 = self.conv0(input)
-                maxpool_0 = self.maxpool0(input)
-                outputInitial = torch.cat((conv_0, maxpool_0), dim=1)
+                pooled_input = self.maxpool0(input)
+                conv_input = self.conv0(input)
+                
+                initial_block_input = torch.cat([conv_input, pooled_input], dim=1) if isinstance(self.conv0, nn.Conv2d) else pooled_input
 
-                # Downsampling half
-                bn1_0, indices_1 = self.bottleneck1_0(outputInitial)
+                bn1_0, indices_1 = self.bottleneck1_0(initial_block_input)
                 bn1_out = self.bottleneck1_1(bn1_0)
+                
                 bn2_0, indices_2 = self.bottleneck2_0(bn1_out)
                 bn2_out = self.bottleneck2_1(bn2_0)
-
-                # Middle operations
+                
                 bn3_out = self.bottleneck3(bn2_out)
+                
+                bn4_0_out = self.bottleneck4_0((bn3_out, indices_2, bn1_out))
+                bn4_out = self.bottleneck4_1(bn4_0_out)
 
-                # Upsampling half
-                bn4_out = self.bottleneck4((bn3_out, indices_2, bn1_out))
-                bn5_out = self.bottleneck5((bn4_out, indices_1, outputInitial))
+                bn5_0_out = self.bottleneck5_0((bn4_out, indices_1, initial_block_input))
+                bn5_out = self.bottleneck5_1(bn5_0_out)
 
-                # Final upsampling and covolutions
-                interpolated = F.interpolate(bn5_out, mode='nearest', scale_factor=2)
-                return self.final(interpolated)
+                return self.final(bn5_out)
 
         def init_weights(self, *args, **kwargs):
                 self.apply(random_weights_init)
 
-
 class ENet2_5D(ENet):
-    def __init__(self, in_dim: int, out_dim: int, **kwargs):
+    def __init__(self, out_dim: int, in_channels: int, slice_depth: int, **kwargs):
         K: int = kwargs.get("kernels", 16)
         
         super().__init__(in_dim=K, out_dim=out_dim, **kwargs)
         
         self.fusion_conv = nn.Sequential(
-            nn.Conv3d(1, K, kernel_size=(in_dim, 3, 3), stride=1, padding=(0, 1, 1)),
+            nn.Conv3d(in_channels, K, kernel_size=(slice_depth, 3, 3), stride=1, padding=(0, 1, 1)),
             nn.BatchNorm3d(K),
             nn.PReLU()
         )
         
         self.final = nn.Conv2d(K, out_dim, kernel_size=1)
         
-        print(f"> Initialized ENet2.5D ({in_dim=}->{out_dim=})")
+        print(f"> Initialized ENet2.5D ({in_channels=}, {slice_depth=}, {out_dim=})")
     
     def forward(self, input):
-        x = input.unsqueeze(1)
-        fused_features_3d = self.fusion_conv(x)
-        fused_features_2d = fused_features_3d.squeeze(2)
+        if input.dim() == 4:
+            input = input.unsqueeze(1)
+
+        fused_features_3d = self.fusion_conv(input)
         
+        fused_features_2d = fused_features_3d.squeeze(2)
         
         bn1_0, indices_1 = self.bottleneck1_0(fused_features_2d)
         bn1_out = self.bottleneck1_1(bn1_0)
+        
         bn2_0, indices_2 = self.bottleneck2_0(bn1_out)
         bn2_out = self.bottleneck2_1(bn2_0)
 
         bn3_out = self.bottleneck3(bn2_out)
 
-        bn4_out = self.bottleneck4((bn3_out, indices_2, bn1_out))
-        bn5_out = self.bottleneck5((bn4_out, indices_1, fused_features_2d))
+        bn4_0_out = self.bottleneck4_0((bn3_out, indices_2, bn1_out))
+        bn4_out = self.bottleneck4_1(bn4_0_out)
+
+        bn5_0_out = self.bottleneck5_0((bn4_out, indices_1, fused_features_2d))
+        bn5_out = self.bottleneck5_1(bn5_0_out)
         
         return self.final(bn5_out)

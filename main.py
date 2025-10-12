@@ -54,11 +54,10 @@ from losses import (CrossEntropy)
 import random
 
 datasets_params: dict[str, dict[str, Any]] = {}
-# K for the number of classes
-# Avoids the classes with C (often used for the number of Channel)
-datasets_params["TOY2"] = {'K': 2, 'net': shallowCNN, 'B': 2, 'kernels': 8, 'factor': 2}
-datasets_params["SEGTHOR"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
-datasets_params["SEGTHOR_CLEAN"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
+
+datasets_params["TOY2"] = {'K': 2, 'net': shallowCNN, 'B': 2, 'kernels': 8, 'factor': 2, 'in_channels': 3}
+datasets_params["SEGTHOR"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2, 'in_channels': 3}
+datasets_params["SEGTHOR_CLEAN"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2, 'in_channels': 3}
 
 datasets_params["SEGTHOR_MULTIWINDOW"] = {'K': 5, 
                                           'net': ENet, 
@@ -67,14 +66,25 @@ datasets_params["SEGTHOR_MULTIWINDOW"] = {'K': 5,
                                           'factor': 2, 
                                           'in_channels': 3, 
                                           'data_format': 'npy'}
-
-datasets_params["SEGTHOR_2.5D"] = {
+datasets_params["true_2.5d"] = {
     'K': 5, 
     'net': ENet2_5D,
     'B': 8, 
     'kernels': 16,
     'factor': 2, 
-    'in_channels': 3,
+    'in_channels': 1,      
+    'slice_depth': 3,      
+    'data_format': 'npy'
+}
+
+datasets_params["enet2.5d_fused_best"] = {
+    'K': 5,
+    'net': ENet2_5D,
+    'B': 8, 
+    'kernels': 16,
+    'factor': 2,
+    'in_channels': 3,     
+    'slice_depth': 3,     
     'data_format': 'npy'
 }
 
@@ -96,17 +106,12 @@ def img_transform(img):
 
 def gt_transform(K, img):
         img = np.array(img)[...]
-        # The idea is that the classes are mapped to {0, 255} for binary cases
-        # {0, 85, 170, 255} for 4 classes
-        # {0, 51, 102, 153, 204, 255} for 6 classes
-        # Very sketchy but that works here and that simplifies visualization
-        img = img / (255 / (K - 1)) if K != 5 else img / 63  # max <= 1
-        img = torch.tensor(img, dtype=torch.int64)[None, ...]  # Add one dimension to simulate batch
+        img = img / (255 / (K - 1)) if K != 5 else img / 63
+        img = torch.tensor(img, dtype=torch.int64)[None, ...]
         img = class2one_hot(img, K=K)
         return img[0]
 
 def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
-    # Networks and scheduler
     gpu: bool = args.gpu and torch.cuda.is_available()
     device = torch.device("cuda") if gpu else torch.device("cpu")
     print(f">> Picked {device} to run experiments")
@@ -117,23 +122,33 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
         random.seed(args.seed)
         print(f"Using seed {args.seed}")
 
-    K: int = datasets_params[args.dataset]['K']
-    in_channels: int = datasets_params[args.dataset]['in_channels']
-    data_format: str = datasets_params[args.dataset]['data_format']
-    kernels: int = datasets_params[args.dataset]['kernels'] if 'kernels' in datasets_params[args.dataset] else 8
-    factor: int = datasets_params[args.dataset]['factor'] if 'factor' in datasets_params[args.dataset] else 2
-    net = datasets_params[args.dataset]['net'](in_channels, K, kernels=kernels, factor=factor) # Use in_channels
+    config = datasets_params[args.dataset]
+    K: int = config['K']
+    in_channels: int = config['in_channels']
+    data_format: str = config.get('data_format', 'png')
+    
+    net_class = config['net']
+    net_params = {
+        'in_dim': in_channels,
+        'out_dim': K,
+        'kernels': config.get('kernels', 8),
+        'factor': config.get('factor', 2)
+    }
+    if net_class == ENet2_5D:
+        net_params['in_channels'] = config['in_channels']
+        net_params['slice_depth'] = config['slice_depth']
+        del net_params['in_dim'] 
+
+    net = net_class(**net_params)
+
     net.init_weights()
     net.to(device)
 
     lr = 0.0005
     optimizer = torch.optim.Adam(net.parameters(), lr=lr, betas=(0.9, 0.999))
 
-    # Dataset part
-    B: int = datasets_params[args.dataset]['B']
+    B: int = config['B']
     root_dir = Path("data") / args.dataset
-
-
 
     train_set = SliceDataset('train',
                              root_dir,
@@ -171,13 +186,12 @@ def runTraining(args):
     net, optimizer, device, train_loader, val_loader, K = setup(args)
 
     if args.mode == "full":
-        loss_fn = CrossEntropy(idk=list(range(K)))  # Supervise both background and foreground
-    elif args.mode in ["partial"] and args.dataset == 'SEGTHOR':
-        loss_fn = CrossEntropy(idk=[0, 1, 3, 4])  # Do not supervise the heart (class 2)
+        loss_fn = CrossEntropy(idk=list(range(K)))
+    elif args.mode in ["partial"] and args.dataset.startswith('SEGTHOR'):
+        loss_fn = CrossEntropy(idk=[0, 1, 3, 4])
     else:
         raise ValueError(args.mode, args.dataset)
 
-    # Notice one has the length of the _loader_, and the other one of the _dataset_
     log_loss_tra: Tensor = torch.zeros((args.epochs, len(train_loader)))
     log_dice_tra: Tensor = torch.zeros((args.epochs, len(train_loader.dataset), K))
     log_loss_val: Tensor = torch.zeros((args.epochs, len(val_loader)))
@@ -205,31 +219,29 @@ def runTraining(args):
                     log_loss = log_loss_val
                     log_dice = log_dice_val
 
-            with cm():  # Either dummy context manager, or the torch.no_grad for validation
+            with cm():
                 j = 0
                 tq_iter = tqdm_(enumerate(loader), total=len(loader), desc=desc)
                 for i, data in tq_iter:
                     img = data['images'].to(device)
                     gt = data['gts'].to(device)
 
-                    if opt:  # So only for training
+                    if opt:
                         opt.zero_grad()
 
-                    # Sanity tests to see we loaded and encoded the data correctly
                     assert 0 <= img.min() and img.max() <= 1
-                    B, _, W, H = img.shape
+                    B = img.shape[0]
 
                     pred_logits = net(img)
-                    pred_probs = F.softmax(1 * pred_logits, dim=1)  # 1 is the temperature parameter
+                    pred_probs = F.softmax(1 * pred_logits, dim=1)
 
-                    # Metrics computation, not used for training
                     pred_seg = probs2one_hot(pred_probs)
-                    log_dice[e, j:j + B, :] = dice_coef(pred_seg, gt)  # One DSC value per sample and per class
+                    log_dice[e, j:j + B, :] = dice_coef(pred_seg, gt)
 
                     loss = loss_fn(pred_probs, gt)
-                    log_loss[e, i] = loss.item()  # One loss value per batch (averaged in the loss)
+                    log_loss[e, i] = loss.item()
 
-                    if opt:  # Only for training
+                    if opt:
                         loss.backward()
                         opt.step()
 
@@ -242,8 +254,7 @@ def runTraining(args):
                                         data['stems'],
                                         args.dest / f"iter{e:03d}" / m)
 
-                    j += B  # Keep in mind that _in theory_, each batch might have a different size
-                    # For the DSC average: do not take the background class (0) into account:
+                    j += B
                     postfix_dict: dict[str, str] = {"Dice": f"{log_dice[e, :j, 1:].mean():05.3f}",
                                                     "Loss": f"{log_loss[e, :i + 1].mean():5.2e}"}
                     if K > 2:
@@ -251,7 +262,6 @@ def runTraining(args):
                                          for k in range(1, K)}
                     tq_iter.set_postfix(postfix_dict)
 
-        # I save it at each epochs, in case the code crashes or I decide to stop it early
         np.save(args.dest / "loss_tra.npy", log_loss_tra)
         np.save(args.dest / "dice_tra.npy", log_dice_tra)
         np.save(args.dest / "loss_val.npy", log_loss_val)
@@ -284,9 +294,7 @@ def main():
                         help="Destination directory to save the results (predictions and weights).")
 
     parser.add_argument('--gpu', action='store_true')
-    parser.add_argument('--debug', action='store_true',
-                        help="Keep only a fraction (10 samples) of the datasets, "
-                             "to test the logics around epochs and logging easily.")
+    parser.add_argument('--debug', action='store_true')
     parser.add_argument('--seed', type=int, default=42, help="Random seed for reproducibility.")
 
     args = parser.parse_args()

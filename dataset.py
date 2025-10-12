@@ -34,21 +34,14 @@ import torch
 
 def make_dataset(root, subset, data_format='png') -> list[tuple[Path, Path | None]]:
     assert subset in ['train', 'val', 'test']
-
     root = Path(root)
-    print(f"> {root=}")
-
     img_path = root / subset / 'img'
-    full_path = root / subset / 'gt'
+    gt_path = root / subset / 'gt'
 
-    images: list[Path] = sorted(img_path.glob(f"*.{data_format}")) 
-    full_labels: list[Path | None]
-    if subset != 'test':
-        full_labels = sorted(full_path.glob("*.png"))
-    else:
-        full_labels = [None] * len(images)
-
-    return list(zip(images, full_labels))
+    images: list[Path] = sorted(img_path.glob(f"*.{data_format}"))
+    gts: list[Path | None] = [gt_path / f"{p.stem}.png" for p in images] if subset != 'test' else [None] * len(images)
+    
+    return list(zip(images, gts))
 
 
 class SliceDataset(Dataset):
@@ -57,15 +50,10 @@ class SliceDataset(Dataset):
         self.root_dir: str = root_dir
         self.img_transform: Callable = img_transform
         self.gt_transform: Callable = gt_transform
-        self.augmentation: bool = augment
-        self.equalize: bool = equalize
-
         self.test_mode: bool = subset == 'test'
-
         self.files = make_dataset(root_dir, subset, data_format=data_format)
         if debug:
             self.files = self.files[:10]
-
         print(f">> Created {subset} dataset with {len(self)} images...")
 
     def __len__(self):
@@ -73,28 +61,26 @@ class SliceDataset(Dataset):
 
     def __getitem__(self, index) -> dict[str, Union[Tensor, int, str]]:
         img_path, gt_path = self.files[index]
-
+        img: Tensor
+        
         if img_path.suffix == '.png':
-            img_data = Image.open(img_path)
-            img: Tensor = self.img_transform(img_data)
+            img = self.img_transform(Image.open(img_path))
         elif img_path.suffix == '.npy':
             img_arr = np.load(img_path)
-            img_arr = img_arr.transpose((2, 0, 1)) if img_arr.ndim == 3 else img_arr
+            if img_arr.ndim == 4: 
+                img_arr = img_arr.transpose((2, 3, 0, 1))
+            elif img_arr.ndim == 3: 
+                img_arr = img_arr.transpose((2, 0, 1))
+            
             img_arr = img_arr / 255.0
-            img: Tensor = torch.tensor(img_arr, dtype=torch.float32)
+            img = torch.from_numpy(img_arr.astype(np.float32))
         else:
             raise ValueError(f"Unsupported image format: {img_path.suffix}")
         
-        data_dict = {"images": img,
-                     "stems": img_path.stem}
+        data_dict = {"images": img, "stems": img_path.stem}
 
-        if not self.test_mode:
+        if not self.test_mode and gt_path and gt_path.exists():
             gt: Tensor = self.gt_transform(Image.open(gt_path))
-            _, W, H = img.shape
-            K, _, _ = gt.shape
-            C, W, H = img.shape
-            assert gt.shape == (K, W, H)
-
             data_dict["gts"] = gt
 
         return data_dict

@@ -7,3 +7,10 @@ ai4mi/
 __pycache__/
 ai4mi2/
 projects
+
+ai4mi_proj/
+data_analysis_attention.ipynb
+test_notebook.ipynb
+test_preprocessing.ipynb
+
+models/

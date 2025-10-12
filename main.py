@@ -28,6 +28,7 @@ from typing import Any
 from pathlib import Path
 from pprint import pprint
 from operator import itemgetter
+import random
 from shutil import copytree, rmtree
 
 import torch
@@ -118,15 +119,32 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
                             batch_size=B,
                             num_workers=5,
                             shuffle=False)
+    
+    steps_per_batch = len(train_set) // B
+    cycle_steps = steps_per_batch * 5
+    lr_scheduler = torch.optim.lr_scheduler.CyclicLR(
+        optimizer,
+        base_lr=lr * 0.1,
+        max_lr=lr * 10,
+        step_size_up=cycle_steps // 2,
+        step_size_down=cycle_steps // 2,
+        mode="triangular2",
+        cycle_momentum=False,
+    )
 
     args.dest.mkdir(parents=True, exist_ok=True)
 
-    return (net, optimizer, device, train_loader, val_loader, K)
+    return (net, optimizer, lr_scheduler, device, train_loader, val_loader, K)
 
 
 def runTraining(args):
     print(f">>> Setting up to train on {args.dataset} with {args.mode}")
-    net, optimizer, device, train_loader, val_loader, K = setup(args)
+    print(f">>> Seed: {args.seed}")
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    random.seed(0)
+
+    net, optimizer, lr_scheduler, device, train_loader, val_loader, K = setup(args)
 
     if args.mode == "full":
         loss_fn = CrossEntropy(idk=list(range(K)))  # Supervise both background and foreground
@@ -140,6 +158,7 @@ def runTraining(args):
     log_dice_tra: Tensor = torch.zeros((args.epochs, len(train_loader.dataset), K))
     log_loss_val: Tensor = torch.zeros((args.epochs, len(val_loader)))
     log_dice_val: Tensor = torch.zeros((args.epochs, len(val_loader.dataset), K))
+    log_lr = [optimizer.param_groups[0]['lr']]
 
     best_dice: float = 0
 
@@ -190,6 +209,10 @@ def runTraining(args):
                     if opt:  # Only for training
                         loss.backward()
                         opt.step()
+                        lr_scheduler.step()
+
+                        current_lr = optimizer.param_groups[0]['lr']
+                        log_lr.append(current_lr)
 
                     if m == 'val':
                         with warnings.catch_warnings():
@@ -214,6 +237,7 @@ def runTraining(args):
         np.save(args.dest / "dice_tra.npy", log_dice_tra)
         np.save(args.dest / "loss_val.npy", log_loss_val)
         np.save(args.dest / "dice_val.npy", log_dice_val)
+        np.save(args.dest / "learning_rate.npy", log_lr)
 
         current_dice: float = log_dice_val[e, :, 1:].mean().item()
         if current_dice > best_dice:
@@ -245,6 +269,7 @@ def main():
     parser.add_argument('--debug', action='store_true',
                         help="Keep only a fraction (10 samples) of the datasets, "
                              "to test the logics around epochs and logging easily.")
+    parser.add_argument("--seed", type=int)
 
     args = parser.parse_args()
 

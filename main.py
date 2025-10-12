@@ -41,7 +41,7 @@ from functools import partial
 
 from dataset import SliceDataset
 from ShallowNet import shallowCNN
-from ENet import ENet, ENet2_5D
+from ENet import ENet, ENet2_5D, ENet_SE
 from utils import (Dcm,
                    class2one_hot,
                    probs2one_hot,
@@ -84,6 +84,14 @@ datasets_params["SEGTHOR_CLAHE"] = {'K': 5,
                                     'factor': 2, 
                                     'in_channels': 3, 
                                     'data_format': 'png'}
+
+datasets_params["SEGTHOR_SE"] = {'K': 5, 
+                                 'net': ENet_SE, 
+                                 'B': 8, 
+                                 'kernels': 8,
+                                 'factor': 2,
+                                 'in_channels': 3, 
+                                 'data_format': 'png'}
 
 
 def img_transform(img):

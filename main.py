@@ -60,10 +60,10 @@ datasets_params["SEGTHOR"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor
 datasets_params["SEGTHOR_CLEAN"] = {'K': 5, 'net': ENet, 'B': 8, 'kernels': 8, 'factor': 2}
 
 optimizers = {
-        'adam': lambda net: torch.optim.Adam(net.parameters(), lr=0.0005, betas=(0.9, 0.999)),
-        'adam_w': lambda net: torch.optim.AdamW(net.parameters(), lr=0.0005, betas=(0.9, 0.999)),
-        'nag': lambda net: torch.optim.SGD(net.parameters(), lr=0.01, momentum=0.9, nesterov=True),
-        'n_adam': lambda net: torch.optim.NAdam(net.parameters(), lr=0.002, betas=(0.9, 0.999), momentum_decay=0.004),
+        'adam': lambda net, lr: torch.optim.Adam(net.parameters(), lr=0.0005 if lr is None else lr, betas=(0.9, 0.999)),
+        'adam_w': lambda net, lr: torch.optim.AdamW(net.parameters(), lr=0.0005 if lr is None else lr, betas=(0.9, 0.999)),
+        'nag': lambda net, lr: torch.optim.SGD(net.parameters(), lr=0.01 if lr is None else lr, momentum=0.9, nesterov=True),
+        'n_adam': lambda net, lr: torch.optim.NAdam(net.parameters(), lr=0.002 if lr is None else lr, betas=(0.9, 0.999), momentum_decay=0.004),
 }
 
 def img_transform(img):
@@ -97,7 +97,7 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
     net.init_weights()
     net.to(device)
 
-    optimizer = optimizers[args.optim](net)
+    optimizer = optimizers[args.optim](net, args.lr)
 
     # Dataset part
     B: int = datasets_params[args.dataset]['B']
@@ -243,7 +243,8 @@ def main():
 
     parser.add_argument('--epochs', default=20, type=int)
     parser.add_argument('--dataset', default='TOY2', choices=datasets_params.keys())
-    parser.add_argument('--optim', default='adam', choices=optimizers.keys())
+    parser.add_argument('--optim', default='n_adam', choices=optimizers.keys())
+    parser.add_argument('--lr', type=float)
     parser.add_argument('--mode', default='full', choices=['partial', 'full'])
     parser.add_argument('--dest', type=Path, required=True,
                         help="Destination directory to save the results (predictions and weights).")

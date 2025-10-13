@@ -1,0 +1,22 @@
+When looking at the metrics:
+- compare the baseline metric to the 1. baseline_morph_postprocessed and 2. baseline_cca_postprocessed
+
+baseline and baseline_morph_postprocessed
+- the mean_3d_dice_per_class improves very slightly for every class but class 3, where it is slightly worse
+- the mean_3d_jaccard_per_class improves very slightly for every class
+- the mean_3d_hd95_per_class gets lower (which is better) for every class but class 3 (once again), where it becomes slightly worse
+So it seems that when performing morphological operations, all classes become better classified apart from class 3. But why is this the case?
+Class 3 is the trachea (the windpipe). So one reason the classification of this organ could become worse is because it is a very thin organ so applying the operations can change it too much which degrades classication accuracy
+
+baseline and baseline_cca_postprocessed
+- the mean_3d_per_class remains largely the same between both versions, with only ever a few 100ths or 1000ths of difference.
+- the mean_3d_jaccard_per_class also remains largely the same.
+- It is important to note that even though the classification of most classes became ever so slightly more accurate for both metrics, this is not the case for class 4, which got ever so slightly worse for both metrics. Class 4 is the aorta.
+- The meana_3d_hd95_per_class metric has improved for all 5 classes.
+
+The HD95 (Hausdorff Distance) measures how much the predicted boundary matches with the ground-truth boundary. This means the CCA postprocessing has improves the segmentation boundaries compared to the baseline.
+
+Now lets compare the image files (for the Morphological Operations):
+- Only choose two patients otherwise it takes way too long
+- Chosen patients: Patient 37_104:
+  - The two images look very different. After the morphological operations have been applied, you can see that the classes are more seperate (they are less touching). One class seems to have been removed.

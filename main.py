@@ -145,7 +145,10 @@ def setup(args) -> tuple[nn.Module, Any, Any, DataLoader, DataLoader, int]:
     net.to(device)
 
     lr = 0.0005
-    optimizer = torch.optim.Adam(net.parameters(), lr=lr, betas=(0.9, 0.999))
+    if args.optimizer == 'nadam':
+        optimizer = torch.optim.NAdam(net.parameters(), lr=lr)
+    else:
+        optimizer = torch.optim.Adam(net.parameters(), lr=lr, betas=(0.9, 0.999))
 
     B: int = config['B']
     root_dir = Path("data") / args.dataset
@@ -296,6 +299,7 @@ def main():
     parser.add_argument('--gpu', action='store_true')
     parser.add_argument('--debug', action='store_true')
     parser.add_argument('--seed', type=int, default=42, help="Random seed for reproducibility.")
+    parser.add_argument('--optimizer', default='adam', type=str)
 
     args = parser.parse_args()
 
